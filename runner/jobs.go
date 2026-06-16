@@ -33,11 +33,11 @@ func CreateSeedJobs(
 ) (jobs []scrapemate.IJob, err error) {
 	var lat, lon float64
 
-	if fastmode {
-		if geoCoordinates == "" {
-			return nil, fmt.Errorf("geo coordinates are required in fast mode")
-		}
+	if fastmode && geoCoordinates == "" {
+		return nil, fmt.Errorf("geo coordinates are required in fast mode")
+	}
 
+	if geoCoordinates != "" {
 		parts := strings.Split(geoCoordinates, ",")
 		if len(parts) != 2 {
 			return nil, fmt.Errorf("invalid geo coordinates: %s", geoCoordinates)
@@ -100,6 +100,10 @@ func CreateSeedJobs(
 
 			if extraReviews {
 				opts = append(opts, gmaps.WithExtraReviews())
+			}
+
+			if geoCoordinates != "" {
+				opts = append(opts, gmaps.WithSearchAreaFilter(lat, lon, radius))
 			}
 
 			job = gmaps.NewGmapJob(id, langCode, query, maxDepth, email, geoCoordinates, zoom, opts...)

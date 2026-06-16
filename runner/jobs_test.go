@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gosom/google-maps-scraper/gmaps"
 	"github.com/gosom/google-maps-scraper/grid"
 	"github.com/gosom/google-maps-scraper/runner"
 )
@@ -53,6 +54,40 @@ func TestCreateSeedJobsRejectsEmptyQueryBeforeCustomID(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "empty query text") {
 		t.Fatalf("expected empty query text error, got %v", err)
+	}
+}
+
+func TestCreateSeedJobsAddsSearchAreaFilterInNormalMode(t *testing.T) {
+	t.Parallel()
+
+	jobs, err := runner.CreateSeedJobs(
+		false,
+		"en",
+		strings.NewReader("pizza"),
+		10,
+		false,
+		"40.515137,28.64982",
+		13,
+		8003,
+		nil,
+		nil,
+		false,
+	)
+	if err != nil {
+		t.Fatalf("CreateSeedJobs returned error: %v", err)
+	}
+
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 seed job, got %d", len(jobs))
+	}
+
+	job, ok := jobs[0].(*gmaps.GmapJob)
+	if !ok {
+		t.Fatalf("expected *gmaps.GmapJob, got %T", jobs[0])
+	}
+
+	if job.SearchAreaFilter == nil {
+		t.Fatal("expected normal-mode GmapJob to include a search-area filter")
 	}
 }
 

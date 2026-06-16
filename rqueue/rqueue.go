@@ -212,6 +212,11 @@ func (w *ScrapeWorker) Work(ctx context.Context, job *river.Job[ScrapeJobArgs]) 
 			opts = append(opts, gmaps.WithExtraReviews())
 		}
 
+		if args.GeoCoordinates != "" {
+			lat, lon := parseGeoCoordinates(args.GeoCoordinates)
+			opts = append(opts, gmaps.WithSearchAreaFilter(lat, lon, args.Radius))
+		}
+
 		scrapeJob = gmaps.NewGmapJob(
 			jobID,
 			args.Lang,

@@ -3,8 +3,11 @@ package gmaps
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +21,12 @@ import (
 
 type GmapJobOptions func(*GmapJob)
 
+type searchAreaFilter struct {
+	lat    float64
+	lon    float64
+	radius float64
+}
+
 type GmapJob struct {
 	scrapemate.Job
 
@@ -29,7 +38,13 @@ type GmapJob struct {
 	ExitMonitor             exiter.Exiter
 	ExtractExtraReviews     bool
 	WriterManagedCompletion bool
+	SearchAreaFilter        *searchAreaFilter
 }
+
+var (
+	mapsURLDataCoordinatesPattern = regexp.MustCompile(`!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)`)
+	mapsURLAtCoordinatesPattern   = regexp.MustCompile(`/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)`)
+)
 
 func NewGmapJob(
 	id, langCode, query string,
@@ -107,6 +122,12 @@ func WithWriterManagedCompletion() GmapJobOptions {
 	}
 }
 
+func WithSearchAreaFilter(lat, lon, radius float64) GmapJobOptions {
+	return func(j *GmapJob) {
+		j.SearchAreaFilter = &searchAreaFilter{lat: lat, lon: lon, radius: radius}
+	}
+}
+
 func (j *GmapJob) UseInResults() bool {
 	return false
 }
@@ -143,6 +164,17 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 	var next []scrapemate.IJob
 
 	if strings.Contains(resp.URL, "/maps/place/") {
+		if !j.isPlaceURLWithinSearchArea(resp.URL) {
+			if j.ExitMonitor != nil {
+				j.ExitMonitor.IncrPlacesFound(0)
+				j.ExitMonitor.IncrSeedCompleted(1)
+			}
+
+			log.Info("0 places found")
+
+			return nil, nil, nil
+		}
+
 		jopts := []PlaceJobOptions{}
 		if j.ExitMonitor != nil {
 			jopts = append(jopts, WithPlaceJobExitMonitor(j.ExitMonitor))
@@ -158,6 +190,10 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 	} else {
 		doc.Find(`div[role=feed] div[jsaction]>a`).Each(func(_ int, s *goquery.Selection) {
 			if href := s.AttrOr("href", ""); href != "" {
+				if !j.isPlaceURLWithinSearchArea(href) {
+					return
+				}
+
 				jopts := []PlaceJobOptions{}
 				if j.ExitMonitor != nil {
 					jopts = append(jopts, WithPlaceJobExitMonitor(j.ExitMonitor))
@@ -184,6 +220,56 @@ func (j *GmapJob) Process(ctx context.Context, resp *scrapemate.Response) (any, 
 	log.Info(fmt.Sprintf("%d places found", len(next)))
 
 	return nil, next, nil
+}
+
+func (j *GmapJob) isPlaceURLWithinSearchArea(value string) bool {
+	if j.SearchAreaFilter == nil {
+		return true
+	}
+
+	lat, lon, ok := extractCoordinatesFromMapsURL(value)
+	if !ok {
+		return true
+	}
+
+	return haversineDistanceMeters(j.SearchAreaFilter.lat, j.SearchAreaFilter.lon, lat, lon) <= j.SearchAreaFilter.radius
+}
+
+func extractCoordinatesFromMapsURL(value string) (float64, float64, bool) {
+	if matches := mapsURLDataCoordinatesPattern.FindStringSubmatch(value); len(matches) == 3 {
+		return parseCoordinateMatches(matches[1], matches[2])
+	}
+
+	if matches := mapsURLAtCoordinatesPattern.FindStringSubmatch(value); len(matches) == 3 {
+		return parseCoordinateMatches(matches[1], matches[2])
+	}
+
+	return 0, 0, false
+}
+
+func parseCoordinateMatches(latValue, lonValue string) (float64, float64, bool) {
+	lat, latErr := strconv.ParseFloat(latValue, 64)
+	lon, lonErr := strconv.ParseFloat(lonValue, 64)
+	if latErr != nil || lonErr != nil {
+		return 0, 0, false
+	}
+
+	return lat, lon, true
+}
+
+func haversineDistanceMeters(leftLat, leftLon, rightLat, rightLon float64) float64 {
+	const earthRadiusMeters = 6378137
+
+	leftLatRad := leftLat * math.Pi / 180
+	rightLatRad := rightLat * math.Pi / 180
+	latDelta := (rightLat - leftLat) * math.Pi / 180
+	lonDelta := (rightLon - leftLon) * math.Pi / 180
+
+	a := math.Sin(latDelta/2)*math.Sin(latDelta/2) +
+		math.Cos(leftLatRad)*math.Cos(rightLatRad)*math.Sin(lonDelta/2)*math.Sin(lonDelta/2)
+	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+
+	return earthRadiusMeters * c
 }
 
 func (j *GmapJob) BrowserActions(ctx context.Context, page scrapemate.BrowserPage) scrapemate.Response {
